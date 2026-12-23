@@ -108,7 +108,7 @@ RSpec.describe Nashira do
       result = Nashira::JUnit.parse([path])
       expect(result.value).to have_attributes(failed: 2, duration: 1234.5)
       expect(result.warnings).to match([/invalid time for b/])
-      expect(Nashira::JUnit.parse([file(dir, "l.xml", %(<?xml version="1.0" encoding="ISO-8859-1"?><t><testcase name="caf\xE9"/></t>).b)]).value.slowest).to eq([["café", 0.0]])
+      expect(Nashira::JUnit.parse([file(dir, "l.xml", %(<?xml version="1.0" encoding="ISO-8859-1"?><t><testcase name="r\xE9sum\xE9"/></t>).b)]).value.slowest).to eq([["résumé", 0.0]])
     end
   end
 
