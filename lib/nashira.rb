@@ -217,7 +217,8 @@ module Nashira
       status = report.status == :pass ? :success : :danger
       header = Zaniah::UI::Card.new(
         Zaniah::UI::Label.new(title, size: :xl),
-        Zaniah::UI::Badge.new(report.status.to_s.upcase, variant: status)
+        Zaniah::Div.new.flex_row.items_center.gap(12).child(Zaniah::UI::Badge.new(report.status.to_s.upcase, variant: status))
+          .child(line([report.branch, report.commit, report.finished_at].compact.join(" · "), theme))
       )
       metrics = Zaniah::Div.new.flex_row.gap(12).children([
         metric("Tests", report.tests && "#{report.tests.total} (#{report.tests.failed} failed)", theme),
@@ -229,19 +230,23 @@ module Nashira
         Zaniah::UI::Card.new(Zaniah::UI::Label.new("Coverage trend", size: :md), Zaniah::UI::Sparkline.new(values, width: 640, height: 120)) unless values.empty?
       elsif report.tests&.failures&.any?
         Zaniah::UI::Card.new(Zaniah::UI::Label.new("Failed tests", size: :md),
-          *report.tests.failures.first(8).map { |name| Zaniah::UI::Label.new(name, tone: :muted, size: :sm) })
+          *report.tests.failures.first(8).map { |name| line(name, theme) })
       end
       slow = if report.tests&.slowest&.any?
-        rows = report.tests.slowest.map { |name, seconds| {name: name, duration: format("%.3fs", seconds)} }
-        Zaniah::UI::Table.new(rows, columns: [
-          {key: :name, label: "Test", width: 560, sortable: false},
-          {key: :duration, label: "Duration", width: 140, sortable: false}
-        ], height: [rows.length * 32 + 40, 100].max, selection: :none)
+        report.tests.slowest.map do |name, seconds|
+          Zaniah::Div.new.flex_row.gap(12).child(Zaniah::Div.new.w(80).child(Zaniah::UI::Label.new(format("%.3fs", seconds), size: :sm)))
+            .child(line(name, theme))
+        end
       end
       root = Zaniah::Div.new.flex_col.p(48).gap(18).bg(theme.colors.background).child(header).child(metrics)
       root.child(trend) if trend
-      root.child(Zaniah::UI::Card.new(Zaniah::UI::Label.new("Slowest tests", size: :md), slow)) if slow
+      root.child(Zaniah::UI::Card.new(Zaniah::UI::Label.new("Slowest tests", size: :md), *slow)) if slow
       root
+    end
+
+    def line(text, theme)
+      text = Zaniah::Text.new(text.to_s, size: theme.typography.size_sm, color: theme.colors.text_muted, ellipsis: true)
+      Zaniah::Div.new.flex_col.flex_1.style(min_width: 0).child(text)
     end
 
     def metric(label, value, _theme)
@@ -253,8 +258,9 @@ module Nashira
   class Renderer
     def initialize(theme: Zaniah::Theme.dark, width: 1200, height: 800)
       @theme, @width, @height = theme, width, height
-      @font_db = Zaniah::TextSystem::FontDB.new(paths: [])
-      @font = @font_db.find(family: theme.typography.font_sans)
+      @font = Zaniah::TextSystem::FontDB.new(paths: []).find(family: theme.typography.font_sans)
+      # Installed fonts only supply the characters that the bundled font lacks.
+      @font_db = Zaniah::TextSystem::FontDB.new
       @text_system = Zaniah::TextSystem::Renderer.new(font: @font, font_db: @font_db)
     rescue StandardError
       @font_db = @font = @text_system = nil

@@ -113,7 +113,8 @@ nashira build \
 ```
 
 Use `--theme`, `--title`, `--branch`, `--commit`, and `--run-url` to attach
-presentation and run metadata.
+presentation and run metadata. Characters missing from the bundled font come from
+the fonts installed on the machine.
 
 ## Development
 
