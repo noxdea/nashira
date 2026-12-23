@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read coverage from LCOV, Cobertura, Clover, JaCoCo, Istanbul, and coverage.py reports.
+- Read test results from `rspec --format json`, and add `--tests` as another name for `--junit`.
 - Read SimpleCov's `.last_run.json`, and warn when a coverage file is missing or has no line coverage instead of reporting 0%.
 - Count failed tests whose time is malformed, and accept times with thousands separators.
 - Fail `--fail-on tests` when results are missing, unreadable, or empty, and reject unknown policies.

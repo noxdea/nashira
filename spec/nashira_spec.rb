@@ -102,6 +102,43 @@ RSpec.describe Nashira do
     end
   end
 
+  it "reads the coverage formats of other tools" do
+    Dir.mktmpdir do |dir|
+      {
+        lcov: ["TN:a\nSF:x.rb\nDA:1,1\nDA:2,0\nDA:3,0\nLF:3\nLH:1\nend_of_record\nTN:b\nSF:x.rb\nDA:2,4\nend_of_record\nSF:y.js\nDA:1,1\nend_of_record\n", 3, 4],
+        cobertura: ['<?xml version="1.0"?><!DOCTYPE coverage SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd"><coverage line-rate="0.8" lines-covered="8" lines-valid="10"><packages/></coverage>', 8, 10],
+        clover: ['<coverage generated="1"><project timestamp="1"><file name="a.php"><metrics statements="3" coveredstatements="1"/></file><metrics statements="8" coveredstatements="6"/></project></coverage>', 6, 8],
+        jacoco: ['<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd"><report name="x"><package name="p"><counter type="LINE" missed="9" covered="1"/></package><counter type="BRANCH" missed="1" covered="1"/><counter type="LINE" missed="5" covered="15"/></report>', 15, 20],
+        istanbul: ['{"total":{"lines":{"total":10,"covered":9,"skipped":0,"pct":90}}}', 9, 10],
+        coverage_py: ['{"files":{},"totals":{"covered_lines":3,"num_statements":4,"percent_covered":75.0}}', 3, 4]
+      }.each do |name, (content, covered, total)|
+        result = Nashira::CoverageParser.parse(file(dir, name.to_s, content))
+        expect(result.warnings).to eq([]), name.to_s
+        expect(result.value).to have_attributes(percent: covered * 100.0 / total, covered: covered, total: total)
+      end
+      expect(Nashira::CoverageParser.parse(file(dir, "rate", '<coverage line-rate="0.25"/>')).value.percent).to eq(25.0)
+      ["<coverage/>", "<coverage", "<other/>", "SF:a\nend_of_record\n", "TN:\n", '<coverage line-rate="nope"/>'].each do |content|
+        expect(Nashira::CoverageParser.parse(file(dir, "bad", content))).to have_attributes(value: nil, complete: false, warnings: [/bad: ./])
+      end
+    end
+  end
+
+  it "reads RSpec JSON next to JUnit files" do
+    Dir.mktmpdir do |dir|
+      examples = [{full_description: "Cart  adds", status: "passed", run_time: 0.5}, {full_description: "Cart removes", status: "pending", run_time: 0.1},
+        {full_description: "Cart totals", status: "failed", run_time: 1.5, exception: {class: "X", message: "\nexpected: 3\n     got: 2"}}]
+      file(dir, "rspec.json", JSON.generate(examples: examples, summary: {errors_outside_of_examples_count: 0}))
+      file(dir, "junit.xml", '<testsuite><testcase name="ok" time="1"/></testsuite>')
+      code, summary, err = build(dir, "--tests", File.join(dir, "{rspec.json,junit.xml}"), "--fail-on", "tests")
+      expect([code, err]).to eq([1, "nashira: tests failed\n"])
+      expect(summary).to include("4 (1 failed, 1 skipped)", "- `Cart totals`: `expected: 3`", "- `Cart totals` (1.500s)")
+
+      broken = file(dir, "broken.json", JSON.generate(examples: examples.first(1), summary: {errors_outside_of_examples_count: 2}))
+      expect(build(dir, "--junit", broken, "--fail-on", "tests")).to match([1, anything, /errors outside of examples: 2.*incomplete/m])
+      expect(Nashira::JUnit.parse([file(dir, "other.json", "{}")])).to have_attributes(complete: false, warnings: [/no RSpec examples/])
+    end
+  end
+
   it "keeps the result of a test with a malformed time" do
     Dir.mktmpdir do |dir|
       path = file(dir, "a.xml", '<testsuite><testcase name="a" time="1,234.5"><failure/></testcase><testcase name="b" time="soon"><error/></testcase></testsuite>')

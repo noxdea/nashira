@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require "optparse"
 require "rexml/document"
+require "rexml/parsers/pullparser"
 require "time"
 require "zlib"
 require "zaniah"
@@ -58,7 +59,16 @@ module Nashira
         Dir[path.to_s].select { |match| File.file?(match) }.tap { |matches| warnings << "no JUnit files match #{path}" if matches.empty? }
       end
       files.uniq.sort.each do |path|
-        root = document(File.binread(path)).root
+        source = File.binread(path)
+        if source.match?(/\A(?:\xEF\xBB\xBF)?\s*\{/n)
+          examples, broken = rspec(Input.json(path), path)
+          cases.concat(examples)
+          next unless broken.positive?
+          complete = false
+          warnings << "#{path}: errors outside of examples: #{broken}"
+          next
+        end
+        root = document(source).root
         raise REXML::ParseException, "missing root" unless root
         root.each_element(".//testcase") do |testcase|
           name = [testcase.attributes["classname"], testcase.attributes["name"]].compact.join("#").split.join(" ")
@@ -85,6 +95,18 @@ module Nashira
       ParseResult.new(value: result, warnings: warnings, complete: complete && cases.any?)
     end
 
+    # The output of rspec --format json, which needs no extra gem.
+    def rspec(data, path)
+      raise Error, "no RSpec examples found" unless data["examples"].is_a?(Array)
+      cases = data["examples"].map do |example|
+        name = example["full_description"].to_s.split.join(" ")
+        kind = {"failed" => :failure, "pending" => :skipped}.fetch(example["status"], :pass)
+        time = example["run_time"]
+        [name.empty? ? "unknown" : name, time.is_a?(Numeric) ? time.to_f : 0.0, kind, example.dig("exception", "message").to_s, path]
+      end
+      [cases, data.dig("summary", "errors_outside_of_examples_count").to_i]
+    end
+
     # REXML refuses text whose references expand to more than 10 KB, as in a long
     # backtrace or diff. Without a document type, no reference is longer expanded than
     # written, so the size of the file is a safe limit. Declared entities keep the default.
@@ -105,11 +127,12 @@ module Nashira
     end
 
     def message(element)
-      text = [element.attributes["message"], element.texts.map(&:value).join].compact.map(&:strip).find { |value| !value.empty? }.to_s
+      texts = element.is_a?(String) ? [element] : [element.attributes["message"], element.texts.map(&:value).join]
+      text = texts.compact.map(&:strip).find { |value| !value.empty? }.to_s
       line = text.lines.first.to_s.strip
       line.length > MESSAGE_LIMIT ? "#{line[0, MESSAGE_LIMIT]}…" : line
     end
-    private_class_method :document, :seconds, :message
+    private_class_method :rspec, :document, :seconds, :message
   end
 
   module CoverageParser
@@ -117,22 +140,71 @@ module Nashira
 
     def parse(path, base: nil)
       return ParseResult.new(value: nil, warnings: []) unless path
-      data = Input.json(path)
+      data = data(path)
       data = {} unless data.is_a?(Hash)
-      section = [data["result"], data["metrics"], data["total"], data].grep(Hash).first
+      section = [data["result"], data["metrics"], data["total"], data["totals"], data].grep(Hash).first
       lines = section["line"] || section["lines"] || data["lines"] || section
       lines = {"percent" => lines} unless lines.is_a?(Hash)
       percent = [lines, section, data].filter_map { |values| values["percent"] || values["covered_percent"] }.first
-      covered, total = lines["covered"] || data["covered"], lines["total"] || data["total"]
+      covered = lines["covered"] || lines["covered_lines"] || data["covered"]
+      total = lines["total"] || lines["num_statements"] || data["total"]
       total = nil unless total.is_a?(Numeric)
       percent ||= covered.to_f * 100 / total if covered && total&.positive?
       raise Error, "no line coverage found" unless percent
       percent = Input.number(percent)
       ParseResult.new(value: CoverageData.new(percent: percent, covered: covered, total: total,
         delta: base.nil? ? nil : percent - base.to_f), warnings: [])
-    rescue JSON::ParserError, SystemCallError, ArgumentError, TypeError, NoMethodError, Error => error
-      ParseResult.new(value: nil, warnings: ["#{path}: #{error.message}"], complete: false)
+    # REXML reports malformed XML and excessive entity expansion as a RuntimeError.
+    rescue JSON::ParserError, SystemCallError, ArgumentError, TypeError, NoMethodError, RuntimeError, Error => error
+      ParseResult.new(value: nil, warnings: ["#{path}: #{error.message.lines.first.to_s.strip}"], complete: false)
     end
+
+    def data(path)
+      source = File.binread(path)
+      return xml(source) if source.match?(/\A(?:\xEF\xBB\xBF)?\s*</n)
+      return lcov(source) if source.match?(/^(?:TN|SF):/n)
+      Input.json(path)
+    end
+
+    # LCOV may list a file once for each test. A line counts once, and any hit covers it.
+    def lcov(source)
+      hits = Hash.new { |files, name| files[name] = {} }
+      name = nil
+      source.each_line do |line|
+        case line
+        when /\ASF:(.+)/n then name = $1.strip
+        when /\ADA:(\d+),(-?\d+)/n then hits[name][$1] ||= $2.to_i.positive? if name
+        end
+      end
+      lines = hits.each_value.flat_map(&:values)
+      {"covered" => lines.count(true), "total" => lines.length}
+    end
+
+    # Reads the totals of Cobertura, Clover, and JaCoCo reports.
+    def xml(source)
+      parser = REXML::Parsers::PullParser.new(source)
+      path = []
+      while parser.has_next?
+        event = parser.pull
+        path.pop if event.end_element?
+        next unless event.start_element?
+        attributes = event[1]
+        case path.push(event[0])
+        when %w[coverage]
+          covered, total = attributes.values_at("lines-covered", "lines-valid")
+          return {"covered" => Integer(covered), "total" => Integer(total)} if covered && total.to_i.positive?
+          return {"percent" => Input.number(attributes["line-rate"]) * 100} if attributes["line-rate"]
+        when %w[coverage project metrics]
+          return {"covered" => Integer(attributes["coveredstatements"]), "total" => Integer(attributes["statements"])}
+        when %w[report counter]
+          next unless attributes["type"] == "LINE"
+          covered = Integer(attributes["covered"])
+          return {"covered" => covered, "total" => covered + Integer(attributes["missed"])}
+        end
+      end
+      {}
+    end
+    private_class_method :data, :lcov, :xml
   end
 
   module Benchmarks
@@ -346,8 +418,8 @@ module Nashira
       options = {junit: [], coverage: nil, bench: nil, history: nil, out: "card.png", summary: "summary.md", base: nil, now: Time.now.utc.iso8601, title: nil, theme: :dark, branch: nil, commit: nil, run_url: nil, fail_on: []}
       rest = OptionParser.new do |opts|
         opts.banner = "Usage: nashira build [options]"
-        opts.on("--junit GLOB", "JUnit XML files; quote the glob, repeat for more") { |v| options[:junit] += [v] }
-        opts.on("--coverage PATH", "SimpleCov JSON") { |v| options[:coverage] = v }
+        opts.on("--tests GLOB", "--junit GLOB", "JUnit XML or RSpec JSON files; quote the glob, repeat for more") { |v| options[:junit] += [v] }
+        opts.on("--coverage PATH", "SimpleCov, Istanbul, or coverage.py JSON, LCOV, or Cobertura, Clover, or JaCoCo XML") { |v| options[:coverage] = v }
         opts.on("--bench PATH", "benchmark JSON") { |v| options[:bench] = v }
         opts.on("--history PATH", "read and extend this history file") { |v| options[:history] = v }
         opts.on("--base-coverage VALUE", Float, "compare coverage with this instead of the history") { |v| options[:base] = v }

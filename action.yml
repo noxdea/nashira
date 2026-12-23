@@ -2,10 +2,10 @@ name: Nashira CI report
 description: Render a deterministic CI report card and Job Summary
 inputs:
   junit:
-    description: JUnit glob
+    description: JUnit XML or RSpec JSON glob
     required: false
   coverage:
-    description: SimpleCov JSON path
+    description: Coverage report path
     required: false
   bench:
     description: Benchmark JSON path

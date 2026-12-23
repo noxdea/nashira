@@ -30,6 +30,7 @@ report remains useful when images are unavailable.
 ## Features
 
 - **One CI snapshot** — combine tests, coverage, benchmarks, and run metadata.
+- **Common formats** — read JUnit XML and RSpec JSON, and seven coverage formats.
 - **Resilient parsing** — malformed report files become visible warnings.
 - **Deterministic output** — render repeatable PNG cards through Zaniah.
 - **Markdown fallback** — always emit a readable table for Job Summaries.
@@ -67,6 +68,20 @@ file that is missing or malformed becomes a warning on standard error and in the
 summary. Text from report files appears in code spans, so it cannot add markup or
 mention people when the summary is posted.
 
+`--tests`, also named `--junit`, reads JUnit XML and the output of
+`rspec --format json --out tmp/rspec.json`, which needs no extra gem.
+`--coverage` recognizes these line coverage reports by their content:
+
+| Format | Written by |
+|---|---|
+| SimpleCov JSON | `coverage/.last_run.json` |
+| LCOV | `simplecov-lcov`, c8, Vitest, `node --test` |
+| Cobertura XML | `simplecov-cobertura`, `coverage xml`, Coverlet |
+| Clover XML | PHPUnit |
+| JaCoCo XML | Gradle and Maven |
+| Istanbul JSON summary | nyc, Jest, Vitest |
+| coverage.py JSON | `coverage json` |
+
 Benchmark JSON is an array, or an object with the array under `benchmarks` or
 `results`. `delta` is shown as written:
 
@@ -96,8 +111,8 @@ history by default. It adds the branch, the commit, and a link to the run.
 
 | Input | Default | Description |
 |---|---|---|
-| `junit` | — | JUnit glob |
-| `coverage` | — | SimpleCov JSON path |
+| `junit` | — | JUnit XML or RSpec JSON glob |
+| `coverage` | — | Coverage report path |
 | `bench` | — | Benchmark JSON path |
 | `history` | `.ci-history/history.json` | History JSON path |
 | `out` | `nashira-card.png` | PNG output path |
