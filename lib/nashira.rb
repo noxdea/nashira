@@ -8,10 +8,6 @@ require "time"
 require "zlib"
 require "zaniah"
 require "zaniah/ui"
-begin
-  require "auva"
-rescue LoadError
-end
 require_relative "nashira/version"
 
 module Nashira
@@ -180,13 +176,19 @@ module Nashira
     end
   end
 
+  RUN_URL = %r{\Ahttps?://[^\s<>|\\]+\z}
+
   module Summary
     module_function
 
-    def markdown(report, image: nil)
+    def markdown(report, image: nil, warnings: [])
       lines = ["## Nashira: #{report.status.to_s.upcase}", ""]
-      lines << "![CI report](#{image})" if image
+      lines << "![CI report](#{destination(image)})" << "" if image
       lines << "| Metric | Value |" << "| --- | --- |"
+      {"Report" => report.repository, "Branch" => report.branch, "Commit" => report.commit}.each do |label, value|
+        lines << "| #{label} | #{code(value, table: true)} |" unless value.to_s.strip.empty?
+      end
+      lines << "| Run | [View run](<#{report.run_url}>) |" if report.run_url&.match?(RUN_URL)
       if report.tests
         lines << "| Tests | #{report.tests.total} (#{report.tests.failed} failed, #{report.tests.skipped} skipped) |"
       end
@@ -194,19 +196,39 @@ module Nashira
         delta = report.coverage.delta ? format(" (%+.2f%%)", report.coverage.delta) : ""
         lines << "| Coverage | #{format("%.2f", report.coverage.percent)}%#{delta} |"
       end
-      report.benchmarks.each { |bench| lines << "| #{bench.name} | #{bench.value} #{bench.unit} |" }
+      report.benchmarks.each { |bench| lines << "| #{code(bench.name, table: true)} | #{code(Nashira.measure(bench), table: true)} |" }
       if report.status != :fail && report.history.length > 1
         trend = report.history.last(20).filter_map(&:coverage).map { |value| format("%.2f", value) }.join(" → ")
         lines << "| Coverage trend | #{trend} |"
       end
       if report.tests&.slowest&.any?
-        lines.concat(["", "### Slowest tests", *report.tests.slowest.map { |name, seconds| "- `#{name}` (#{format("%.3f", seconds)}s)" }])
+        lines.concat(["", "### Slowest tests", *report.tests.slowest.map { |name, seconds| "- #{code(name)} (#{format("%.3f", seconds)}s)" }])
       end
       if report.tests&.failures&.any?
-        lines.concat(["", "### Failed tests", *report.tests.failures.map { |name| "- `#{name}`" }]) if report.status == :fail
+        if report.status == :fail
+          rest = report.tests.failed - report.tests.failures.length
+          lines.concat(["", "### Failed tests"], report.tests.failures.zip(report.tests.messages).map do |name, message|
+            message.to_s.empty? ? "- #{code(name)}" : "- #{code(name)}: #{code(message)}"
+          end)
+          lines << "- and #{rest} more" if rest.positive?
+        end
       end
+      lines.concat(["", "### Warnings", *warnings.map { |warning| "- #{code(warning)}" }]) if warnings.any?
       lines.join("\n") + "\n"
     end
+
+    # Report files are untrusted. Inside a code span, GitHub ignores markup, links, and mentions.
+    def code(value, table: false)
+      text = value.to_s.gsub(/[[:cntrl:][:space:]]+/, " ").strip
+      # A backslash directly before an escaped pipe would undo the escape.
+      text = text.gsub("\\|", "\\ |").gsub("|") { "\\|" } if table
+      fence = "`" * (text.scan(/`+/).map(&:length).max.to_i + 1)
+      padding = text.start_with?("`") || text.end_with?("`") ? " " : ""
+      "#{fence}#{padding}#{text}#{padding}#{fence}"
+    end
+
+    def destination(path) = path.to_s.gsub(%r{[^\w./~+:@-]}) { |character| character.bytes.map { |byte| format("%%%02X", byte) }.join }
+    private_class_method :code, :destination
   end
 
   module View
@@ -223,7 +245,7 @@ module Nashira
       metrics = Zaniah::Div.new.flex_row.gap(12).children([
         metric("Tests", report.tests && "#{report.tests.total} (#{report.tests.failed} failed)", theme),
         metric("Coverage", report.coverage && format("%.2f%%", report.coverage.percent), theme),
-        *report.benchmarks.first(3).map { |bench| metric(bench.name, "#{bench.value} #{bench.unit}", theme) }
+        *report.benchmarks.first(3).map { |bench| metric(bench.name, Nashira.measure(bench), theme) }
       ].compact)
       trend = if report.status != :fail && report.history.length > 1
         values = report.history.last(20).filter_map(&:coverage)
@@ -284,54 +306,80 @@ module Nashira
 
   def theme(value)
     return value if value.respond_to?(:colors)
-    return Auva.load(value) if defined?(Auva) && File.file?(value.to_s)
-    return Auva.builtin(value) if defined?(Auva)
-    Zaniah::Theme.public_send(value.to_s)
-  rescue StandardError
-    raise Error, "unknown theme: #{value}"
+    return Zaniah::Theme.public_send(value) if %w[dark light high_contrast].include?(value.to_s)
+    begin
+      require "auva"
+    rescue LoadError
+      raise Error, File.file?(value.to_s) ? "theme files need the auva gem: #{value}" : "unknown theme: #{value}"
+    end
+    File.file?(value.to_s) ? Auva.load(value) : Auva.builtin(value)
+  rescue Error
+    raise
+  rescue StandardError => error
+    raise Error, "invalid theme #{value}: #{error.message}"
+  end
+
+  def measure(bench)
+    delta = bench.delta.is_a?(Numeric) ? format("%+g", bench.delta) : bench.delta.to_s
+    text = "#{bench.value} #{bench.unit}".strip
+    delta.empty? ? text : "#{text} (#{delta})"
   end
 
   class CLI
     def self.run(argv, out: $stdout, err: $stderr)
-      options = {junit: [], coverage: nil, bench: nil, history: nil, out: "card.png", summary: "summary.md", base: nil, now: Time.now.utc.iso8601, title: nil, theme: :dark, branch: nil, commit: nil, run_url: nil, fail_on: nil}
-      OptionParser.new do |opts|
+      options = {junit: [], coverage: nil, bench: nil, history: nil, out: "card.png", summary: "summary.md", base: nil, now: Time.now.utc.iso8601, title: nil, theme: :dark, branch: nil, commit: nil, run_url: nil, fail_on: []}
+      rest = OptionParser.new do |opts|
         opts.banner = "Usage: nashira build [options]"
-        opts.on("--junit GLOB") { |v| options[:junit] << v }
-        opts.on("--coverage PATH") { |v| options[:coverage] = v }
-        opts.on("--bench PATH") { |v| options[:bench] = v }
-        opts.on("--history PATH") { |v| options[:history] = v }
-        opts.on("--base-coverage VALUE", Float) { |v| options[:base] = v }
-        opts.on("--now TIME") { |v| options[:now] = v }
-        opts.on("--out PATH") { |v| options[:out] = v }
-        opts.on("--summary PATH") { |v| options[:summary] = v }
-        opts.on("--title TITLE") { |v| options[:title] = v }
-        opts.on("--theme NAME") { |v| options[:theme] = v }
-        opts.on("--branch NAME") { |v| options[:branch] = v }
-        opts.on("--commit SHA") { |v| options[:commit] = v }
-        opts.on("--run-url URL") { |v| options[:run_url] = v }
-        opts.on("--fail-on NAME") { |v| options[:fail_on] = v }
-      end.parse!(argv.drop(argv.first == "build" ? 1 : 0))
+        opts.on("--junit GLOB", "JUnit XML files; quote the glob, repeat for more") { |v| options[:junit] += [v] }
+        opts.on("--coverage PATH", "SimpleCov JSON") { |v| options[:coverage] = v }
+        opts.on("--bench PATH", "benchmark JSON") { |v| options[:bench] = v }
+        opts.on("--history PATH", "read and extend this history file") { |v| options[:history] = v }
+        opts.on("--base-coverage VALUE", Float, "compare coverage with this instead of the history") { |v| options[:base] = v }
+        opts.on("--now TIME", "time to record (default: now)") { |v| options[:now] = v }
+        opts.on("--out PATH", "PNG path (default: card.png)") { |v| options[:out] = v }
+        opts.on("--summary PATH", "Markdown path (default: summary.md)") { |v| options[:summary] = v }
+        opts.on("--title TITLE", "report title") { |v| options[:title] = v }
+        opts.on("--theme NAME", "dark, light, high_contrast, or a token file") { |v| options[:theme] = v }
+        opts.on("--branch NAME", "branch to show") { |v| options[:branch] = v }
+        opts.on("--commit SHA", "commit to show and record") { |v| options[:commit] = v }
+        opts.on("--run-url URL", RUN_URL, "link to the CI run") { |v| options[:run_url] = v }
+        opts.on("--fail-on NAME", %w[tests coverage-drop], "exit 1 on: tests, coverage-drop; repeat for both") { |v| options[:fail_on] += [v] }
+      end.parse(argv.drop(argv.first == "build" ? 1 : 0))
+      raise Error, "unexpected argument: #{rest.first}; quote globs so that the shell does not expand them" if rest.any?
+      policies = options[:fail_on]
+      raise Error, "--fail-on coverage-drop requires --base-coverage or --history" if policies.include?("coverage-drop") && !options[:base] && !options[:history]
+
+      history = History.read(options[:history])
+      base = options[:base] || history&.filter_map(&:coverage)&.last
       tests_result = JUnit.parse(options[:junit])
-      coverage_result = CoverageParser.parse(options[:coverage], base: options[:base])
+      coverage_result = CoverageParser.parse(options[:coverage], base: base)
       benchmarks_result = Benchmarks.parse(options[:bench])
-      tests = tests_result.value
+      tests = tests_result.value if options[:junit].any?
       coverage = coverage_result.value
-      benchmarks = benchmarks_result.value
       warnings = tests_result.warnings + coverage_result.warnings + benchmarks_result.warnings
-      history = History.load(options[:history])
+      warnings += ["#{options[:history]} is not a history file; moved it to #{options[:history]}.invalid"] unless history
+      warnings += ["nothing to report; pass --junit, --coverage, or --bench"] unless tests || options[:coverage] || options[:bench]
       point = options[:history] && HistoryPoint.new(commit: options[:commit], coverage: coverage&.percent,
         tests: tests&.total, at: options[:now])
-      report = Report.build(tests: tests, coverage: coverage, benchmarks: benchmarks,
-        history: point ? history + [point] : history,
+      report = Report.build(tests: tests, coverage: coverage, benchmarks: benchmarks_result.value,
+        history: [*history, *point],
         repository: options[:title], branch: options[:branch], commit: options[:commit], run_url: options[:run_url], finished_at: options[:now])
-      FileUtils.mkdir_p(File.dirname(options[:out]))
-      FileUtils.mkdir_p(File.dirname(options[:summary]))
-      File.binwrite(options[:out], Renderer.new(theme: Nashira.theme(options[:theme])).render(report))
-      File.write(options[:summary], Summary.markdown(report, image: options[:out]))
+      png = Renderer.new(theme: Nashira.theme(options[:theme])).render(report)
+      FileUtils.mkdir_p([File.dirname(options[:out]), File.dirname(options[:summary])])
+      File.binwrite(options[:out], png)
+      File.write(options[:summary], Summary.markdown(report, image: options[:out], warnings: warnings))
       History.append(options[:history], point) if point
       warnings.each { |warning| err.puts "nashira: warning: #{warning}" }
-      (options[:fail_on] == "coverage-drop" && coverage&.delta.to_f.negative?) || (options[:fail_on] == "tests" && tests&.failed.to_i.positive?) ? 1 : 0
-    rescue OptionParser::ParseError, KeyError, Error => error
+
+      # A gate that cannot read its report must not pass.
+      failures = []
+      failures << "tests failed" if policies.include?("tests") && tests&.failed.to_i.positive?
+      failures << "test results are missing or incomplete" if policies.include?("tests") && !(tests && tests_result.complete)
+      failures << "coverage dropped" if policies.include?("coverage-drop") && coverage&.delta.to_f.negative?
+      failures << "coverage is missing" if policies.include?("coverage-drop") && !coverage
+      failures.each { |failure| err.puts "nashira: #{failure}" }
+      failures.any? ? 1 : 0
+    rescue OptionParser::ParseError, SystemCallError, Error => error
       err.puts "nashira: #{error.message}"
       1
     end

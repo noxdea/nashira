@@ -78,8 +78,12 @@ runs:
         NASHIRA_HISTORY: ${{ inputs.history }}
         NASHIRA_OUT: ${{ inputs.out }}
         NASHIRA_SUMMARY: ${{ inputs.summary }}
+        NASHIRA_BRANCH: ${{ github.head_ref || github.ref_name }}
+        NASHIRA_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        NASHIRA_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         args=(build --out "$NASHIRA_OUT" --summary "$NASHIRA_SUMMARY" --history "$NASHIRA_HISTORY")
+        args+=(--branch "$NASHIRA_BRANCH" --commit "$NASHIRA_COMMIT" --run-url "$NASHIRA_RUN_URL")
         [[ -n "$NASHIRA_JUNIT" ]] && args+=(--junit "$NASHIRA_JUNIT")
         [[ -n "$NASHIRA_COVERAGE" ]] && args+=(--coverage "$NASHIRA_COVERAGE")
         [[ -n "$NASHIRA_BENCH" ]] && args+=(--bench "$NASHIRA_BENCH")

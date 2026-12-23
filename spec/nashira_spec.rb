@@ -112,4 +112,58 @@ RSpec.describe Nashira do
     end
   end
 
+  it "fails a test policy that has no trustworthy results" do
+    Dir.mktmpdir do |dir|
+      passing = file(dir, "ok.xml", '<testsuite><testcase name="a"/></testsuite>')
+      expect(build(dir, "--junit", passing, "--fail-on", "tests").first).to eq(0)
+      [["--junit", file(dir, "broken.xml", "<testsuite>")], ["--junit", File.join(dir, "no*.xml")], ["--junit", file(dir, "empty.xml", "<testsuite/>")], []].each do |arguments|
+        expect(build(dir, *arguments, "--fail-on", "tests")).to match([1, anything, /missing or incomplete/])
+      end
+      expect(build(dir, "--junit", passing, passing)).to match([1, anything, /unexpected argument.*quote globs/])
+      expect(build(dir, "--fail-on", "flaky")).to match([1, anything, /--fail-on flaky/])
+    end
+  end
+
+  it "keeps untrusted report text inside code spans" do
+    Dir.mktmpdir do |dir|
+      junit = file(dir, "a.xml", '<t><testcase name="`x` &lt;img&gt; @me&#10;# h"><failure message="got ``y`` | @you"/></testcase></t>')
+      bench = file(dir, "b.json", JSON.generate([{name: "a|b\\|c\n<b>", value: 1, unit: "|ms", delta: -3.1}, {name: "none"}]))
+      code, summary, = build(dir, "--junit", junit, "--bench", bench, "--branch", "x|y", "--commit", "abc", "--run-url", "https://example.com/run/1")
+      expect(code).to eq(0)
+      expect(summary).to include("- `` `x` <img> @me # h ``: ```got ``y`` | @you```")
+      expect(summary).to include("| `a\\|b\\ \\|c <b>` | `1.0 \\|ms (-3.1)` |", "| Branch | `x\\|y` |", "| Commit | `abc` |", "[View run](<https://example.com/run/1>)")
+      expect(summary).to match(/### Warnings\n- `.*none has no numeric value`/)
+      expect(build(dir, "--run-url", "javascript:alert(1)")).to match([1, anything, /--run-url/])
+    end
+  end
+
+  it "compares coverage with the last history point" do
+    Dir.mktmpdir do |dir|
+      history = file(dir, "history.json", '[{"coverage":95.0},{"coverage":"bad"},{"commit":"x"}]')
+      coverage = file(dir, "c.json", '{"result":{"line":93.5}}')
+      arguments = ["--coverage", coverage, "--fail-on", "coverage-drop"]
+      expect(build(dir, *arguments, "--history", history)).to match([1, /93\.50% \(-1\.50%\)/, /coverage dropped/])
+      expect(JSON.parse(File.read(history)).last["coverage"]).to eq(93.5)
+      expect(build(dir, *arguments, "--history", history).first).to eq(0)
+      expect(build(dir, *arguments)).to match([1, anything, /requires --base-coverage or --history/])
+    end
+  end
+
+  it "keeps a malformed history file" do
+    Dir.mktmpdir do |dir|
+      history = file(dir, "history.json", '[{"coverage":95.0}')
+      expect(build(dir, "--history", history)).to match([0, anything, /not a history file/])
+      expect(File.read("#{history}.invalid")).to eq('[{"coverage":95.0}')
+      expect(JSON.parse(File.read(history)).length).to eq(1)
+    end
+  end
+
+  it "reports unwritable output without a backtrace" do
+    Dir.mktmpdir do |dir|
+      blocked = file(dir, "file", "")
+      err = StringIO.new
+      expect(Nashira::CLI.run(["--out", File.join(blocked, "card.png"), "--summary", File.join(dir, "s.md")], err: err)).to eq(1)
+      expect(err.string).to start_with("nashira: ")
+    end
+  end
 end

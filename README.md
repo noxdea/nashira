@@ -57,8 +57,22 @@ nashira build \
   --summary nashira-summary.md
 ```
 
-The Markdown output includes test counts, coverage and delta, benchmark values,
-slow tests, failures, and a coverage trend when enough history exists.
+The Markdown output includes test counts, coverage and delta, benchmark values
+and deltas, slow tests, failures with their messages, warnings, and a coverage
+trend when enough history exists. Coverage deltas compare with `--base-coverage`,
+or with the last coverage in the history file.
+
+Quote globs so that Nashira expands them, and repeat `--junit` for more. A report
+file that is missing or malformed becomes a warning on standard error and in the
+summary. Text from report files appears in code spans, so it cannot add markup or
+mention people when the summary is posted.
+
+Benchmark JSON is an array, or an object with the array under `benchmarks` or
+`results`. `delta` is shown as written:
+
+```json
+[{ "name": "parse", "value": 12.5, "unit": "ms", "delta": "-3.1%" }]
+```
 
 ## GitHub Action
 
@@ -78,7 +92,7 @@ steps:
 ```
 
 The action appends the generated Markdown to `GITHUB_STEP_SUMMARY` and caches
-history by default.
+history by default. It adds the branch, the commit, and a link to the run.
 
 | Input | Default | Description |
 |---|---|---|
@@ -103,6 +117,8 @@ Fail when tests fail:
 nashira build --junit "tmp/junit/*.xml" --fail-on tests
 ```
 
+Missing, unreadable, or empty test results fail this policy too.
+
 Fail when coverage drops below an explicit baseline:
 
 ```bash
@@ -111,6 +127,10 @@ nashira build \
   --base-coverage 92.5 \
   --fail-on coverage-drop
 ```
+
+Without `--base-coverage`, the policy compares with the last coverage in the
+`--history` file. Each build adds a point, so a second build after a drop compares
+with the lower value. Repeat `--fail-on` to apply both policies.
 
 Use `--theme`, `--title`, `--branch`, `--commit`, and `--run-url` to attach
 presentation and run metadata. Characters missing from the bundled font come from
