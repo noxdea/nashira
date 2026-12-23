@@ -151,22 +151,32 @@ module Nashira
     module_function
 
     def load(path)
+      read(path) || []
+    end
+
+    # Returns nil for a file that exists but does not hold a history.
+    def read(path)
       return [] unless path && File.file?(path)
-      values = JSON.parse(File.read(path, encoding: "UTF-8").delete_prefix("\uFEFF"))
-      return [] unless values.is_a?(Array)
+      values = Input.json(path)
+      return unless values.is_a?(Array)
       values.filter_map do |entry|
         next unless entry.is_a?(Hash)
-        HistoryPoint.new(commit: entry["commit"], coverage: entry["coverage"], tests: entry["tests"], at: entry["at"])
+        coverage = entry["coverage"]
+        HistoryPoint.new(commit: entry["commit"], coverage: coverage.is_a?(Numeric) ? coverage : nil, tests: entry["tests"], at: entry["at"])
       end
-    rescue JSON::ParserError, Errno::ENOENT, TypeError
-      []
+    rescue JSON::ParserError
+      nil
     end
 
     def append(path, point)
-      values = load(path) + [point]
+      current = read(path)
+      File.rename(path, "#{path}.invalid") unless current
+      values = [*current, point].last(MAX)
       FileUtils.mkdir_p(File.dirname(path))
-      File.write(path, JSON.pretty_generate(values.last(MAX).map(&:to_h)) + "\n")
-      values.last(MAX)
+      # An interrupted build must not leave half a file behind.
+      File.write("#{path}.tmp", JSON.pretty_generate(values.map(&:to_h)) + "\n")
+      File.rename("#{path}.tmp", path)
+      values
     end
   end
 
