@@ -58,7 +58,7 @@ module Nashira
         Dir[path.to_s].select { |match| File.file?(match) }.tap { |matches| warnings << "no JUnit files match #{path}" if matches.empty? }
       end
       files.uniq.sort.each do |path|
-        root = REXML::Document.new(File.binread(path)).root
+        root = document(File.binread(path)).root
         raise REXML::ParseException, "missing root" unless root
         root.each_element(".//testcase") do |testcase|
           name = [testcase.attributes["classname"], testcase.attributes["name"]].compact.join("#").split.join(" ")
@@ -66,18 +66,34 @@ module Nashira
           children = testcase.children.grep(REXML::Element)
           result = %w[failure error skipped].filter_map { |kind| children.find { |child| child.name == kind } }.first
           cases << [name, seconds(testcase.attributes["time"]) { warnings << "#{path}: invalid time for #{name}" },
-            result ? result.name.to_sym : :pass, result]
+            result ? result.name.to_sym : :pass, result, path]
         end
       rescue StandardError => error
         complete = false
         warnings << "#{path}: #{error.message.lines.first.to_s.strip}"
       end
-      failures = cases.select { |_, _, kind, _| %i[failure error].include?(kind) }
+      failures = cases.select { |_, _, kind| %i[failure error].include?(kind) }
       result = Tests.new(total: cases.length, failed: failures.length,
-        skipped: cases.count { |_, _, kind, _| kind == :skipped }, duration: cases.sum { |_, time, _, _| time },
-        slowest: cases.sort_by { |_, time, _, _| -time }.first(top).map { |name, time, _, _| [name, time] },
-        failures: failures.first(8).map(&:first), messages: failures.first(8).map { |_, _, _, element| message(element) })
+        skipped: cases.count { |_, _, kind| kind == :skipped }, duration: cases.sum { |_, time| time },
+        slowest: cases.sort_by { |_, time| -time }.first(top).map { |name, time| [name, time] },
+        failures: failures.first(8).map(&:first), messages: failures.first(8).map do |name, _, _, element, path|
+          message(element)
+        rescue RuntimeError => error
+          warnings << "#{path}: no message for #{name}: #{error.message}"
+          ""
+        end)
       ParseResult.new(value: result, warnings: warnings, complete: complete && cases.any?)
+    end
+
+    # REXML refuses text whose references expand to more than 10 KB, as in a long
+    # backtrace or diff. Without a document type, no reference is longer expanded than
+    # written, so the size of the file is a safe limit. Declared entities keep the default.
+    def document(source)
+      document = REXML::Document.new(source)
+      if document.doctype.nil? && document.respond_to?(:entity_expansion_text_limit=)
+        document.entity_expansion_text_limit = source.bytesize
+      end
+      document
     end
 
     # Some reporters write thousands separators.
@@ -93,7 +109,7 @@ module Nashira
       line = text.lines.first.to_s.strip
       line.length > MESSAGE_LIMIT ? "#{line[0, MESSAGE_LIMIT]}…" : line
     end
-    private_class_method :seconds, :message
+    private_class_method :document, :seconds, :message
   end
 
   module CoverageParser

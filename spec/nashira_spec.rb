@@ -149,6 +149,31 @@ RSpec.describe Nashira do
     end
   end
 
+  it "reads long escaped failure messages" do
+    Dir.mktmpdir do |dir|
+      text = "expected &lt;a&gt;\n#{"&lt;" * 11_000}"
+      attribute = "&quot;" * 11_000
+      path = file(dir, "long.xml", %(<t><testcase name="body"><failure>#{text}</failure></testcase><testcase name="attribute"><error message="#{attribute}"/></testcase></t>))
+      result = Nashira::JUnit.parse([path])
+      expect(result.warnings).to be_empty
+      expect(result.value.messages).to eq(["expected <a>", "#{'"' * 200}…"])
+    end
+  end
+
+  it "keeps expansion limits for entities that a report declares" do
+    Dir.mktmpdir do |dir|
+      entities = (1..9).map { |level| %(<!ENTITY e#{level} "#{"&e#{level - 1};" * 10}">) }.join
+      bomb = %(<!DOCTYPE t [<!ENTITY e0 "0123456789">#{entities}]><t><testcase name="a"><failure>&e9;</failure></testcase><testcase name="b"/>#{" " * 100_000}</t>)
+      code, summary, err = build(dir, "--junit", file(dir, "bomb.xml", bomb))
+      expect(code).to eq(0)
+      expect(summary).to include("2 (1 failed, 0 skipped)")
+      expect(err).to match(/bomb\.xml: no message for a: .*expansion/)
+
+      named = bomb.sub('name="a"', 'name="&e9;"')
+      expect(Nashira::JUnit.parse([file(dir, "name.xml", named)])).to have_attributes(complete: false, warnings: [/expansion/])
+    end
+  end
+
   it "keeps a malformed history file" do
     Dir.mktmpdir do |dir|
       history = file(dir, "history.json", '[{"coverage":95.0}')

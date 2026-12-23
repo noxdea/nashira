@@ -12,6 +12,7 @@
 - Keep a malformed history file as `FILE.invalid` instead of overwriting it, and write history atomically.
 - Draw characters missing from the bundled font, such as Japanese, with installed fonts.
 - Report files that cannot be read or written without a backtrace.
+- Read failure messages with more than 10 KB of escaped text, such as long backtraces and diffs, which stopped the report. Files that declare their own entities keep the limit, and a message over it becomes a warning.
 - Draw the slowest tests as plain rows, and parse JUnit files faster.
 
 ## 0.1.0 - 2026-09-20
