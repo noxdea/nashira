@@ -16,7 +16,10 @@ require_relative "nashira/version"
 
 module Nashira
   class Error < StandardError; end
-  Tests = Data.define(:total, :failed, :skipped, :duration, :slowest, :failures)
+  # Messages line up with failures; either may be empty.
+  Tests = Data.define(:total, :failed, :skipped, :duration, :slowest, :failures, :messages) do
+    def initialize(messages: [], **values) = super
+  end
   CoverageData = Data.define(:percent, :covered, :total, :delta)
   Bench = Data.define(:name, :value, :unit, :delta)
   HistoryPoint = Data.define(:commit, :coverage, :tests, :at)
@@ -30,56 +33,93 @@ module Nashira
         benchmarks: benchmarks || [], history: history || [])
     end
   end
-  ParseResult = Data.define(:value, :warnings)
+  # Incomplete results lack the content of at least one report file.
+  ParseResult = Data.define(:value, :warnings, :complete) do
+    def initialize(complete: true, **values) = super
+  end
+
+  module Input
+    module_function
+
+    def json(path) = JSON.parse(File.read(path, encoding: "UTF-8").delete_prefix("\uFEFF"))
+
+    def number(value)
+      number = Float(value)
+      raise ArgumentError, "number is out of range: #{value}" unless number.finite?
+      number
+    end
+  end
 
   module JUnit
+    MESSAGE_LIMIT = 200
     module_function
 
     def parse(paths, top: 5)
       warnings = []
       cases = []
-      Array(paths).flat_map { |path| Dir[path.to_s] }.sort.each do |path|
-        begin
-          root = REXML::Document.new(File.read(path, encoding: "UTF-8").delete_prefix("\uFEFF")).root
-          raise REXML::ParseException, "missing root" unless root
-          root.each_element(".//testcase") do |testcase|
-            time = Float(testcase.attributes["time"] || 0)
-            name = [testcase.attributes["classname"], testcase.attributes["name"]].compact.join("#")
-            kind = testcase.elements["failure"] ? :failure : testcase.elements["error"] ? :error : testcase.elements["skipped"] ? :skipped : :pass
-            cases << [name.empty? ? "unknown" : name, time, kind]
-          rescue ArgumentError
-            cases << [testcase.attributes["name"] || "unknown", 0.0, :pass]
-            warnings << "#{path}: invalid testcase time"
-          end
-        rescue StandardError => error
-          warnings << "#{path}: #{error.message}"
-        end
+      complete = true
+      files = Array(paths).flat_map do |path|
+        Dir[path.to_s].select { |match| File.file?(match) }.tap { |matches| warnings << "no JUnit files match #{path}" if matches.empty? }
       end
-      failures = cases.filter_map { |name, _, kind| name if %i[failure error].include?(kind) }
+      files.uniq.sort.each do |path|
+        root = REXML::Document.new(File.binread(path)).root
+        raise REXML::ParseException, "missing root" unless root
+        root.each_element(".//testcase") do |testcase|
+          name = [testcase.attributes["classname"], testcase.attributes["name"]].compact.join("#").split.join(" ")
+          name = "unknown" if name.empty?
+          children = testcase.children.grep(REXML::Element)
+          result = %w[failure error skipped].filter_map { |kind| children.find { |child| child.name == kind } }.first
+          cases << [name, seconds(testcase.attributes["time"]) { warnings << "#{path}: invalid time for #{name}" },
+            result ? result.name.to_sym : :pass, result]
+        end
+      rescue StandardError => error
+        complete = false
+        warnings << "#{path}: #{error.message.lines.first.to_s.strip}"
+      end
+      failures = cases.select { |_, _, kind, _| %i[failure error].include?(kind) }
       result = Tests.new(total: cases.length, failed: failures.length,
-        skipped: cases.count { |_, _, kind| kind == :skipped }, duration: cases.sum { |_, time, _| time },
-        slowest: cases.sort_by { |_, time, _| -time }.first(top).map { |name, time, _| [name, time] }, failures: failures.first(8))
-      ParseResult.new(value: result, warnings: warnings)
+        skipped: cases.count { |_, _, kind, _| kind == :skipped }, duration: cases.sum { |_, time, _, _| time },
+        slowest: cases.sort_by { |_, time, _, _| -time }.first(top).map { |name, time, _, _| [name, time] },
+        failures: failures.first(8).map(&:first), messages: failures.first(8).map { |_, _, _, element| message(element) })
+      ParseResult.new(value: result, warnings: warnings, complete: complete && cases.any?)
     end
+
+    # Some reporters write thousands separators.
+    def seconds(value)
+      value.to_s.strip.empty? ? 0.0 : Input.number(value.delete(","))
+    rescue ArgumentError
+      yield
+      0.0
+    end
+
+    def message(element)
+      text = [element.attributes["message"], element.texts.map(&:value).join].compact.map(&:strip).find { |value| !value.empty? }.to_s
+      line = text.lines.first.to_s.strip
+      line.length > MESSAGE_LIMIT ? "#{line[0, MESSAGE_LIMIT]}…" : line
+    end
+    private_class_method :seconds, :message
   end
 
   module CoverageParser
     module_function
 
     def parse(path, base: nil)
-      return ParseResult.new(value: nil, warnings: []) unless path && File.file?(path)
-      warnings = []
-      data = JSON.parse(File.read(path, encoding: "UTF-8").delete_prefix("\uFEFF"))
-      lines = data.dig("result", "line") || data.dig("result", "lines") || data.dig("metrics", "lines") || data["lines"] || {}
-      percent = lines["percent"] || lines["covered_percent"] || data["covered_percent"] || data["percent"]
-      covered = lines["covered"] || data["covered"]
-      total = lines["total"] || data["total"]
-      percent = percent.to_f
-      percent = covered.to_f * 100 / total if percent.zero? && covered && total && total.to_f.positive?
+      return ParseResult.new(value: nil, warnings: []) unless path
+      data = Input.json(path)
+      data = {} unless data.is_a?(Hash)
+      section = [data["result"], data["metrics"], data["total"], data].grep(Hash).first
+      lines = section["line"] || section["lines"] || data["lines"] || section
+      lines = {"percent" => lines} unless lines.is_a?(Hash)
+      percent = [lines, section, data].filter_map { |values| values["percent"] || values["covered_percent"] }.first
+      covered, total = lines["covered"] || data["covered"], lines["total"] || data["total"]
+      total = nil unless total.is_a?(Numeric)
+      percent ||= covered.to_f * 100 / total if covered && total&.positive?
+      raise Error, "no line coverage found" unless percent
+      percent = Input.number(percent)
       ParseResult.new(value: CoverageData.new(percent: percent, covered: covered, total: total,
-        delta: base.nil? ? nil : percent - base.to_f), warnings: warnings)
-    rescue JSON::ParserError, Errno::ENOENT, TypeError, NoMethodError => error
-      ParseResult.new(value: nil, warnings: ["#{path}: #{error.message}"])
+        delta: base.nil? ? nil : percent - base.to_f), warnings: [])
+    rescue JSON::ParserError, SystemCallError, ArgumentError, TypeError, NoMethodError, Error => error
+      ParseResult.new(value: nil, warnings: ["#{path}: #{error.message}"], complete: false)
     end
   end
 
@@ -87,17 +127,22 @@ module Nashira
     module_function
 
     def parse(path)
-      return ParseResult.new(value: [], warnings: []) unless path && File.file?(path)
-      value = JSON.parse(File.read(path, encoding: "UTF-8").delete_prefix("\uFEFF"))
-      values = value.is_a?(Array) ? value : value.fetch("benchmarks", value.fetch("results", []))
-      values = values.map.with_index do |entry, index|
+      return ParseResult.new(value: [], warnings: []) unless path
+      value = Input.json(path)
+      values = value.is_a?(Array) ? value : value["benchmarks"] || value["results"]
+      raise Error, "no benchmarks found" unless values.is_a?(Array)
+      warnings = []
+      values = values.each_with_index.filter_map do |entry, index|
         entry = {"value" => entry} unless entry.is_a?(Hash)
-        Bench.new(name: (entry["name"] || entry["label"] || "bench-#{index}"), value: entry["value"].to_f,
-          unit: entry["unit"] || "", delta: entry["delta"])
+        name = (entry["name"] || entry["label"] || "bench-#{index}").to_s
+        Bench.new(name: name, value: Input.number(entry["value"]), unit: entry["unit"].to_s, delta: entry["delta"])
+      rescue ArgumentError, TypeError
+        warnings << "#{path}: #{name} has no numeric value"
+        nil
       end
-      ParseResult.new(value: values, warnings: [])
-    rescue JSON::ParserError, Errno::ENOENT, TypeError, NoMethodError => error
-      ParseResult.new(value: [], warnings: ["#{path}: #{error.message}"])
+      ParseResult.new(value: values, warnings: warnings, complete: warnings.empty?)
+    rescue JSON::ParserError, SystemCallError, TypeError, NoMethodError, Error => error
+      ParseResult.new(value: [], warnings: ["#{path}: #{error.message}"], complete: false)
     end
   end
 

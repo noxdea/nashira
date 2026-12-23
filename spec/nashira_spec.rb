@@ -75,4 +75,41 @@ RSpec.describe Nashira do
     expect(summary).not_to include("Coverage trend")
     expect(Nashira::View.call(report)).to be_a(Zaniah::Div)
   end
+
+  def file(dir, name, content)
+    File.join(dir, name).tap { |path| File.binwrite(path, content) }
+  end
+
+  # Returns the exit code, the summary, and the error output.
+  def build(dir, *arguments)
+    err = StringIO.new
+    summary = File.join(dir, "summary.md")
+    code = Nashira::CLI.run(["build", *arguments, "--out", File.join(dir, "card.png"), "--summary", summary], out: StringIO.new, err: err)
+    [code, File.file?(summary) ? File.read(summary, encoding: "UTF-8") : nil, err.string]
+  end
+
+  it "reads the coverage formats of SimpleCov" do
+    Dir.mktmpdir do |dir|
+      {'{"result":{"line":93.5,"branch":80.0}}' => 93.5, '{"result":{"covered_percent":88.1}}' => 88.1,
+        '{"metrics":{"covered_percent":75,"total_lines":4}}' => 75.0, '{"result":{"line":0.0}}' => 0.0,
+        '{"lines":{"covered":1,"total":4}}' => 25.0}.each do |json, percent|
+        expect(Nashira::CoverageParser.parse(file(dir, "c.json", json)).value&.percent).to eq(percent), json
+      end
+      ["{}", "[]", "5", '{"percent":1e999}', '{"percent":"high"}', '{"lines":{"covered":0,"total":0}}', ""].each do |json|
+        expect(Nashira::CoverageParser.parse(file(dir, "c.json", json))).to have_attributes(value: nil, warnings: [/c\.json: ./]), json
+      end
+      expect(Nashira::CoverageParser.parse(File.join(dir, "missing.json")).warnings).to match([/missing\.json: No such file/])
+    end
+  end
+
+  it "keeps the result of a test with a malformed time" do
+    Dir.mktmpdir do |dir|
+      path = file(dir, "a.xml", '<testsuite><testcase name="a" time="1,234.5"><failure/></testcase><testcase name="b" time="soon"><error/></testcase></testsuite>')
+      result = Nashira::JUnit.parse([path])
+      expect(result.value).to have_attributes(failed: 2, duration: 1234.5)
+      expect(result.warnings).to match([/invalid time for b/])
+      expect(Nashira::JUnit.parse([file(dir, "l.xml", %(<?xml version="1.0" encoding="ISO-8859-1"?><t><testcase name="caf\xE9"/></t>).b)]).value.slowest).to eq([["café", 0.0]])
+    end
+  end
+
 end
