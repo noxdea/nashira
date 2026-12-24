@@ -99,7 +99,7 @@ steps:
   - uses: actions/checkout@v4
   - name: Run tests
     run: bundle exec rake
-  - uses: noxdea/nashira@v0.1.0
+  - uses: noxdea/nashira@v0.1.1
     with:
       junit: "tmp/junit/*.xml"
       coverage: coverage/.last_run.json

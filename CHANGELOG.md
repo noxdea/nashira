@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-24
 
 - Read coverage from LCOV, Cobertura, Clover, JaCoCo, Istanbul, and coverage.py reports.
 - Read test results from `rspec --format json`, and add `--tests` as another name for `--junit`.
