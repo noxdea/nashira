@@ -82,8 +82,9 @@ mention people when the summary is posted.
 | Istanbul JSON summary | nyc, Jest, Vitest |
 | coverage.py JSON | `coverage json` |
 
-Benchmark JSON is an array, or an object with the array under `benchmarks` or
-`results`. `delta` is shown as written:
+`--bench` reads the JSON of benchmark-ips (`x.json! "tmp/benchmarks.json"`), Google
+Benchmark, pytest-benchmark, and hyperfine. For other tools, write an array, or an
+object with the array under `benchmarks` or `results`. `delta` is shown as written:
 
 ```json
 [{ "name": "parse", "value": 12.5, "unit": "ms", "delta": "-3.1%" }]

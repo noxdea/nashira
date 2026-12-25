@@ -161,6 +161,23 @@ RSpec.describe Nashira do
     end
   end
 
+  it "reads the output of common benchmark tools" do
+    Dir.mktmpdir do |dir|
+      {
+        [{name: "add", central_tendency: 12_897_615.56, ips: 12_897_615.56, error: 697_163}] => "12.9 M i/s",
+        [{name: "add", ips: 0.25}, {name: "add", ips: 0}] => "0.25 i/s",
+        {benchmarks: [{name: "add", real_time: 41.5, cpu_time: 40, time_unit: "ns"}]} => "41.5 ns",
+        {benchmarks: [{name: "add", stats: {mean: 0.0021}}]} => "2.1 ms",
+        {results: [{command: "add", mean: 1.234, stddev: 0.1}]} => "1.23 s"
+      }.each do |data, expected|
+        result = Nashira::Benchmarks.parse(file(dir, "b.json", JSON.generate(data)))
+        expect(result.warnings).to eq([])
+        expect(result.value.first.name).to eq("add")
+        expect(Nashira.measure(result.value.first)).to eq(expected)
+      end
+    end
+  end
+
   it "keeps untrusted report text inside code spans" do
     Dir.mktmpdir do |dir|
       junit = file(dir, "a.xml", '<t><testcase name="`x` &lt;img&gt; @me&#10;# h"><failure message="got ``y`` | @you"/></testcase></t>')

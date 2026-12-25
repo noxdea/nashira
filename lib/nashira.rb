@@ -218,8 +218,9 @@ module Nashira
       warnings = []
       values = values.each_with_index.filter_map do |entry, index|
         entry = {"value" => entry} unless entry.is_a?(Hash)
-        name = (entry["name"] || entry["label"] || "bench-#{index}").to_s
-        Bench.new(name: name, value: Input.number(entry["value"]), unit: entry["unit"].to_s, delta: entry["delta"])
+        name = (entry["name"] || entry["label"] || entry["command"] || "bench-#{index}").to_s
+        value, unit = reading(entry)
+        Bench.new(name: name, value: value, unit: unit, delta: entry["delta"])
       rescue ArgumentError, TypeError
         warnings << "#{path}: #{name} has no numeric value"
         nil
@@ -228,6 +229,23 @@ module Nashira
     rescue JSON::ParserError, SystemCallError, TypeError, NoMethodError, Error => error
       ParseResult.new(value: [], warnings: ["#{path}: #{error.message}"], complete: false)
     end
+
+    # The value and unit of an entry: Nashira's own format, benchmark-ips, Google Benchmark, pytest-benchmark, or hyperfine.
+    def reading(entry)
+      return [Input.number(entry["value"]), entry["unit"].to_s] if entry.key?("value")
+      return scaled(entry["ips"], "i/s", 0..3) if entry["ips"]
+      return [Input.number(entry["real_time"]), entry["time_unit"].to_s] if entry["real_time"]
+      scaled(entry["stats"].is_a?(Hash) ? entry["stats"]["mean"] : entry["mean"], "s", -3..0)
+    end
+
+    # 12897615.56 i/s reads as 12.9 M i/s, and 0.0021 s as 2.1 ms.
+    def scaled(value, unit, powers)
+      value = Input.number(value)
+      power = value.zero? ? 0 : (Math.log10(value.abs) / 3).floor.clamp(powers)
+      prefix = {-3 => "n", -2 => "µ", -1 => "m", 1 => "k ", 2 => "M ", 3 => "G "}[power]
+      [(value / 1000.0**power).round(2), "#{prefix}#{unit}"]
+    end
+    private_class_method :reading, :scaled
   end
 
   module History

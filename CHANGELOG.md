@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Read benchmarks from the JSON of benchmark-ips, Google Benchmark, pytest-benchmark, and hyperfine.
+
 ## 0.1.1 - 2026-12-24
 
 - Read coverage from LCOV, Cobertura, Clover, JaCoCo, Istanbul, and coverage.py reports.
