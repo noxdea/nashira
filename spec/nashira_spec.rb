@@ -191,6 +191,32 @@ RSpec.describe Nashira do
     end
   end
 
+  it "compares benchmarks with the last history point that has them" do
+    Dir.mktmpdir do |dir|
+      history = File.join(dir, "history.json")
+      run = lambda do |*entries|
+        path = file(dir, "bench.json", JSON.generate(entries))
+        build(dir, "--bench", path, "--history", history)[1]
+      end
+      expect(run.call({name: "parse", value: 10, unit: "ms"}, {name: "draw", value: 0, unit: "ms"})).to include("`10.0 ms`", "`0.0 ms`")
+      expect(run.call({name: "draw", value: 5, unit: "ms"})).to include("`5.0 ms`")
+      text = run.call({name: "parse", value: 12.5, unit: "ms"}, {name: "draw", value: 4, unit: "s"}, {name: "new", value: 1, delta: "x"})
+      expect(text).to include("`12.5 ms (+25.0%)`", "`4.0 s`", "`1.0 (x)`")
+      expect(JSON.parse(File.read(history)).map { |point| point["benchmarks"].length }).to eq([2, 1, 3])
+      File.write(history, '[{"benchmarks":{"parse":["a","ms"]}},{"benchmarks":3}]')
+      expect(run.call({name: "parse", value: 1, unit: "ms"})).to include("`1.0 ms`")
+    end
+  end
+
+  it "shows where failed tests are" do
+    Dir.mktmpdir do |dir|
+      rspec = file(dir, "rspec.json", JSON.generate(examples: [{full_description: "a", status: "failed", file_path: "./spec/a_spec.rb", line_number: 12,
+        exception: {message: "no"}}]))
+      junit = file(dir, "junit.xml", '<testsuite><testcase name="b" file="test/b.rb" line="3"><failure/></testcase><testcase name="c"><failure/></testcase></testsuite>')
+      expect(build(dir, "--tests", rspec, "--tests", junit)[1]).to include("- `a` (`spec/a_spec.rb:12`): `no`", "- `b` (`test/b.rb:3`)\n", "- `c`\n")
+    end
+  end
+
   it "compares coverage with the last history point" do
     Dir.mktmpdir do |dir|
       history = file(dir, "history.json", '[{"coverage":95.0},{"coverage":"bad"},{"commit":"x"}]')

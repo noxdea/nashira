@@ -59,9 +59,10 @@ nashira build \
 ```
 
 The Markdown output includes test counts, coverage and delta, benchmark values
-and deltas, slow tests, failures with their messages, warnings, and a coverage
-trend when enough history exists. Coverage deltas compare with `--base-coverage`,
-or with the last coverage in the history file.
+and deltas, slow tests, failures with their messages and locations, warnings, and a
+coverage trend when enough history exists. Coverage deltas compare with
+`--base-coverage`, or with the last coverage in the history file. Benchmark deltas
+compare with the last value in the history file that has the same unit.
 
 Quote globs so that Nashira expands them, and repeat `--junit` for more. A report
 file that is missing or malformed becomes a warning on standard error and in the
@@ -84,7 +85,8 @@ mention people when the summary is posted.
 
 `--bench` reads the JSON of benchmark-ips (`x.json! "tmp/benchmarks.json"`), Google
 Benchmark, pytest-benchmark, and hyperfine. For other tools, write an array, or an
-object with the array under `benchmarks` or `results`. `delta` is shown as written:
+object with the array under `benchmarks` or `results`. `delta` is
+shown as written instead of the comparison:
 
 ```json
 [{ "name": "parse", "value": 12.5, "unit": "ms", "delta": "-3.1%" }]

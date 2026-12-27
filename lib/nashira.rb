@@ -13,13 +13,16 @@ require_relative "nashira/version"
 
 module Nashira
   class Error < StandardError; end
-  # Messages line up with failures; either may be empty.
-  Tests = Data.define(:total, :failed, :skipped, :duration, :slowest, :failures, :messages) do
-    def initialize(messages: [], **values) = super
+  # Messages and locations line up with failures; either may be empty.
+  Tests = Data.define(:total, :failed, :skipped, :duration, :slowest, :failures, :messages, :locations) do
+    def initialize(messages: [], locations: [], **values) = super
   end
   CoverageData = Data.define(:percent, :covered, :total, :delta)
   Bench = Data.define(:name, :value, :unit, :delta)
-  HistoryPoint = Data.define(:commit, :coverage, :tests, :at)
+  # benchmarks maps each name to its value and unit.
+  HistoryPoint = Data.define(:commit, :coverage, :tests, :at, :benchmarks) do
+    def initialize(benchmarks: {}, **values) = super
+  end
   Report = Data.define(:status, :repository, :branch, :commit, :run_url, :finished_at,
     :duration, :tests, :coverage, :benchmarks, :history) do
     def self.build(tests: nil, coverage: nil, benchmarks: [], history: [], **metadata)
@@ -76,7 +79,7 @@ module Nashira
           children = testcase.children.grep(REXML::Element)
           result = %w[failure error skipped].filter_map { |kind| children.find { |child| child.name == kind } }.first
           cases << [name, seconds(testcase.attributes["time"]) { warnings << "#{path}: invalid time for #{name}" },
-            result ? result.name.to_sym : :pass, result, path]
+            result ? result.name.to_sym : :pass, result, path, location(testcase.attributes["file"], testcase.attributes["line"])]
         end
       rescue StandardError => error
         complete = false
@@ -91,7 +94,7 @@ module Nashira
         rescue RuntimeError => error
           warnings << "#{path}: no message for #{name}: #{error.message}"
           ""
-        end)
+        end, locations: failures.first(8).map(&:last))
       ParseResult.new(value: result, warnings: warnings, complete: complete && cases.any?)
     end
 
@@ -102,9 +105,15 @@ module Nashira
         name = example["full_description"].to_s.split.join(" ")
         kind = {"failed" => :failure, "pending" => :skipped}.fetch(example["status"], :pass)
         time = example["run_time"]
-        [name.empty? ? "unknown" : name, time.is_a?(Numeric) ? time.to_f : 0.0, kind, example.dig("exception", "message").to_s, path]
+        [name.empty? ? "unknown" : name, time.is_a?(Numeric) ? time.to_f : 0.0, kind, example.dig("exception", "message").to_s, path,
+          location(example["file_path"], example["line_number"])]
       end
       [cases, data.dig("summary", "errors_outside_of_examples_count").to_i]
+    end
+
+    def location(file, line)
+      file = file.to_s.delete_prefix("./")
+      file.empty? || line.to_s.empty? ? file : "#{file}:#{line}"
     end
 
     # REXML refuses text whose references expand to more than 10 KB, as in a long
@@ -132,7 +141,7 @@ module Nashira
       line = text.lines.first.to_s.strip
       line.length > MESSAGE_LIMIT ? "#{line[0, MESSAGE_LIMIT]}…" : line
     end
-    private_class_method :rspec, :document, :seconds, :message
+    private_class_method :rspec, :location, :document, :seconds, :message
   end
 
   module CoverageParser
@@ -245,6 +254,16 @@ module Nashira
       prefix = {-3 => "n", -2 => "µ", -1 => "m", 1 => "k ", 2 => "M ", 3 => "G "}[power]
       [(value / 1000.0**power).round(2), "#{prefix}#{unit}"]
     end
+
+    # Adds the change since the last point of the history that has the benchmark in the same unit.
+    def compare(benchmarks, history)
+      benchmarks.map do |bench|
+        next bench if bench.delta
+        last = history.reverse_each.filter_map { |point| point.benchmarks[bench.name] }.first
+        next bench unless last && last[1] == bench.unit && last[0].nonzero?
+        bench.with(delta: format("%+.1f%%", (bench.value - last[0]) * 100.0 / last[0].abs))
+      end
+    end
     private_class_method :reading, :scaled
   end
 
@@ -264,7 +283,9 @@ module Nashira
       values.filter_map do |entry|
         next unless entry.is_a?(Hash)
         coverage = entry["coverage"]
-        HistoryPoint.new(commit: entry["commit"], coverage: coverage.is_a?(Numeric) ? coverage : nil, tests: entry["tests"], at: entry["at"])
+        benchmarks = entry["benchmarks"].is_a?(Hash) ? entry["benchmarks"].select { |_, reading| reading in [Numeric, String] } : {}
+        HistoryPoint.new(commit: entry["commit"], coverage: coverage.is_a?(Numeric) ? coverage : nil, tests: entry["tests"],
+          at: entry["at"], benchmarks: benchmarks)
       end
     rescue JSON::ParserError
       nil
@@ -276,7 +297,7 @@ module Nashira
       values = [*current, point].last(MAX)
       FileUtils.mkdir_p(File.dirname(path))
       # An interrupted build must not leave half a file behind.
-      File.write("#{path}.tmp", JSON.pretty_generate(values.map(&:to_h)) + "\n")
+      File.write("#{path}.tmp", JSON.pretty_generate(values.map { |value| value.to_h.reject { |key, item| key == :benchmarks && item.empty? } }) + "\n")
       File.rename("#{path}.tmp", path)
       values
     end
@@ -313,8 +334,9 @@ module Nashira
       if report.tests&.failures&.any?
         if report.status == :fail
           rest = report.tests.failed - report.tests.failures.length
-          lines.concat(["", "### Failed tests"], report.tests.failures.zip(report.tests.messages).map do |name, message|
-            message.to_s.empty? ? "- #{code(name)}" : "- #{code(name)}: #{code(message)}"
+          lines.concat(["", "### Failed tests"], report.tests.failures.zip(report.tests.messages, report.tests.locations).map do |name, message, location|
+            entry = location.to_s.empty? ? "- #{code(name)}" : "- #{code(name)} (#{code(location)})"
+            message.to_s.empty? ? entry : "#{entry}: #{code(message)}"
           end)
           lines << "- and #{rest} more" if rest.positive?
         end
@@ -466,8 +488,8 @@ module Nashira
       warnings += ["#{options[:history]} is not a history file; moved it to #{options[:history]}.invalid"] unless history
       warnings += ["nothing to report; pass --junit, --coverage, or --bench"] unless tests || options[:coverage] || options[:bench]
       point = options[:history] && HistoryPoint.new(commit: options[:commit], coverage: coverage&.percent,
-        tests: tests&.total, at: options[:now])
-      report = Report.build(tests: tests, coverage: coverage, benchmarks: benchmarks_result.value,
+        tests: tests&.total, at: options[:now], benchmarks: benchmarks_result.value.to_h { |bench| [bench.name, [bench.value, bench.unit]] })
+      report = Report.build(tests: tests, coverage: coverage, benchmarks: Benchmarks.compare(benchmarks_result.value, history || []),
         history: [*history, *point],
         repository: options[:title], branch: options[:branch], commit: options[:commit], run_url: options[:run_url], finished_at: options[:now])
       png = Renderer.new(theme: Nashira.theme(options[:theme])).render(report)

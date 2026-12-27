@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Read benchmarks from the JSON of benchmark-ips, Google Benchmark, pytest-benchmark, and hyperfine.
+- Record benchmarks in the history file, and show the change since the last build.
+- Show the file and line of failed tests when the report has them, as RSpec's JSON and many JUnit reporters do.
 
 ## 0.1.1 - 2026-12-24
 
