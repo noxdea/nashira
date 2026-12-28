@@ -243,13 +243,13 @@ RSpec.describe Nashira do
   it "keeps expansion limits for entities that a report declares" do
     Dir.mktmpdir do |dir|
       entities = (1..9).map { |level| %(<!ENTITY e#{level} "#{"&e#{level - 1};" * 10}">) }.join
-      bomb = %(<!DOCTYPE t [<!ENTITY e0 "0123456789">#{entities}]><t><testcase name="a"><failure>&e9;</failure></testcase><testcase name="b"/>#{" " * 100_000}</t>)
+      bomb = %(<!DOCTYPE t [<!ENTITY e0 "0123456789">#{entities}]><t><testcase name="a"><failure>&e4;</failure></testcase><testcase name="b"/>#{" " * 200_000}</t>)
       code, summary, err = build(dir, "--junit", file(dir, "bomb.xml", bomb))
       expect(code).to eq(0)
       expect(summary).to include("2 (1 failed, 0 skipped)")
       expect(err).to match(/bomb\.xml: no message for a: .*expansion/)
 
-      named = bomb.sub('name="a"', 'name="&e9;"')
+      named = bomb.sub('name="a"', 'name="&e4;"')
       expect(Nashira::JUnit.parse([file(dir, "name.xml", named)])).to have_attributes(complete: false, warnings: [/expansion/])
     end
   end
@@ -270,5 +270,186 @@ RSpec.describe Nashira do
       expect(Nashira::CLI.run(["--out", File.join(blocked, "card.png"), "--summary", File.join(dir, "s.md")], err: err)).to eq(1)
       expect(err.string).to start_with("nashira: ")
     end
+  end
+
+  it "lists the first eight failures and counts the rest" do
+    Dir.mktmpdir do |dir|
+      cases = Array.new(9) { |index| %(<testcase name="t#{index}" file="t#{index}.rb"><system-out/><failure message="m#{index}"/></testcase>) }
+      result = Nashira::JUnit.parse([file(dir, "nine.xml", "<t>#{cases.join}</t>")])
+      eight = (0..7).to_a
+      expect(result.value).to have_attributes(failed: 9, failures: eight.map { |index| "t#{index}" }, messages: eight.map { |index| "m#{index}" }, locations: eight.map { |index| "t#{index}.rb" })
+      expect(Nashira::Summary.markdown(Nashira::Report.build(tests: result.value))).to end_with("- `t7` (`t7.rb`): `m7`\n- and 1 more\n")
+
+      eighth = Nashira::JUnit.parse([file(dir, "eight.xml", "<t>#{cases.first(8).join}</t>")]).value
+      expect(Nashira::Summary.markdown(Nashira::Report.build(tests: eighth))).to end_with("(`t7.rb`): `m7`\n")
+    end
+  end
+
+  it "keeps results of tests that lack a name, a file, or a readable neighbor" do
+    Dir.mktmpdir do |dir|
+      exact = "a#{"b" * 199}"
+      good = file(dir, "a.xml", %(<t><testcase line="3"><failure message="#{exact}"/></testcase><testcase name="long"><failure message="#{exact}b"/></testcase></t>))
+      expect(Nashira::JUnit.parse([good])).to have_attributes(complete: true)
+
+      result = Nashira::JUnit.parse([good, file(dir, "b.xml", "<!-- nothing -->")])
+      expect(result).to have_attributes(complete: false, warnings: [/b\.xml: .*root/])
+      expect(result.value).to have_attributes(failures: %w[unknown long], messages: [exact, "#{exact}…"], locations: ["", ""])
+    end
+  end
+
+  it "says why coverage or benchmarks are missing" do
+    Dir.mktmpdir do |dir|
+      ["{}", "[]", "5", '{"lines":{"covered":0,"total":0}}', '{"lines":{"total":4}}', "<other/>"].each do |content|
+        expect(Nashira::CoverageParser.parse(file(dir, "c", content)).warnings).to match([/c: no line coverage found/]), content
+      end
+      ["{}", '{"benchmarks":{}}', "nope"].each do |content|
+        expect(Nashira::Benchmarks.parse(file(dir, "b", content))).to have_attributes(value: [], complete: false, warnings: [content == "nope" ? /b: ./ : /b: no benchmarks found/])
+      end
+    end
+  end
+
+  it "reads coverage that states only some totals" do
+    Dir.mktmpdir do |dir|
+      expect(Nashira::CoverageParser.parse(file(dir, "c", '{"lines":{"covered":5,"total":"10","percent":50}}')).value).to have_attributes(percent: 50.0, covered: 5, total: nil)
+      ['lines-valid="10" line-rate="0.5"', 'lines-covered="0" lines-valid="0" line-rate="0.5"'].each do |attributes|
+        expect(Nashira::CoverageParser.parse(file(dir, "c", "<coverage #{attributes}/>")).value&.percent).to eq(50.0), attributes
+      end
+    end
+  end
+
+  it "scales benchmark values to readable units" do
+    Dir.mktmpdir do |dir|
+      read = ->(entries) { Nashira::Benchmarks.parse(file(dir, "b.json", JSON.generate(entries))).value.map { |bench| [bench.name, Nashira.measure(bench)] } }
+      {0 => "0.0 i/s", 250 => "250.0 i/s", 2500 => "2.5 k i/s", 2.5e9 => "2.5 G i/s", 2.5e12 => "2500.0 G i/s"}.each { |ips, text| expect(read.call([{ips: ips}])).to eq([["bench-0", text]]) }
+      {0 => "0.0 s", 2.5e-11 => "0.03 ns", 2.5e-9 => "2.5 ns", 2.5e-6 => "2.5 µs", 2500 => "2500.0 s"}.each { |mean, text| expect(read.call([{mean: mean}])).to eq([["bench-0", text]]) }
+      expect(read.call([1.5, 2])).to eq([["bench-0", "1.5"], ["bench-1", "2.0"]])
+    end
+  end
+
+  it "keeps the delta that a benchmark states" do
+    bench = Nashira::Bench.new(name: "a", value: 2.0, unit: "ms", delta: "-3.1%")
+    history = [Nashira::HistoryPoint.new(commit: nil, coverage: nil, tests: nil, at: nil, benchmarks: {"a" => [1.0, "ms"]})]
+    expect(Nashira::Benchmarks.compare([bench, bench.with(delta: nil)], history).map(&:delta)).to eq(["-3.1%", "+100.0%"])
+  end
+
+  it "starts a new history when the file holds something else" do
+    Dir.mktmpdir do |dir|
+      expect(build(dir, "--history", file(dir, "object.json", "{}"))).to match([0, anything, /object\.json is not a history file/])
+      expect(Nashira::History.load(file(dir, "mixed.json", '[5,{"coverage":80}]')).map(&:coverage)).to eq([80])
+
+      fresh = File.join(dir, "new", "history.json")
+      expect(build(dir, "--history", fresh)).to match([0, anything, "nashira: warning: nothing to report; pass --junit, --coverage, or --bench\n"])
+      expect(JSON.parse(File.read(fresh)).length).to eq(1)
+    end
+  end
+
+  def points(*coverages) = coverages.map { |coverage| Nashira::HistoryPoint.new(commit: "a", coverage: coverage, tests: 1, at: "t") }
+
+  it "writes the whole summary" do
+    tests = Nashira::Tests.new(total: 3, failed: 0, skipped: 1, duration: 1.0, slowest: [["slow", 0.9]], failures: [])
+    coverage = Nashira::CoverageData.new(percent: 81.0, covered: nil, total: nil, delta: 1.0)
+    report = Nashira::Report.build(tests: tests, coverage: coverage, history: points(80, nil, 81), repository: "app")
+    expect(Nashira::Summary.markdown(report, image: "out/my card#é.png", warnings: ["careful"])).to eq(<<~MARKDOWN)
+      ## Nashira: PASS
+
+      ![CI report](out/my%20card%23%C3%A9.png)
+
+      | Metric | Value |
+      | --- | --- |
+      | Report | `app` |
+      | Tests | 3 (0 failed, 1 skipped) |
+      | Coverage | 81.00% (+1.00%) |
+      | Coverage trend | 80.00 → 81.00 |
+
+      ### Slowest tests
+      - `slow` (0.900s)
+
+      ### Warnings
+      - `careful`
+    MARKDOWN
+
+    empty = Nashira::Report.build(benchmarks: nil, history: nil)
+    expect(empty).to have_attributes(benchmarks: [], history: [])
+    expect(Nashira::Summary.markdown(empty)).to eq("## Nashira: PASS\n\n| Metric | Value |\n| --- | --- |\n")
+    expect(Nashira::Summary.markdown(Nashira::Report.build(history: points(80)))).not_to include("trend")
+    expect(Nashira::Summary.markdown(Nashira::Report.build(history: points(*1..25)))).to include("| Coverage trend | #{(6..25).map { |value| "#{value}.00" }.join(" → ")} |")
+  end
+
+  # The texts, values, and variants on a card, in reading order.
+  def contents(element)
+    own = %i[@text @variant @series].filter_map { |name| element.instance_variable_get(name).then { |value| value.is_a?(Hash) ? value.values : value } }
+    own + (element.respond_to?(:children) ? element.children.flat_map { |child| contents(child) } : [])
+  end
+
+  it "shows the same facts on the card" do
+    tests = Nashira::Tests.new(total: 9, failed: 0, skipped: 0, duration: 1.0, slowest: [["slow", 0.9]], failures: [])
+    benchmarks = Array.new(4) { |index| Nashira::Bench.new(name: "b#{index}", value: index, unit: "ms", delta: nil) }
+    coverage = Nashira::CoverageData.new(percent: 81.0, covered: nil, total: nil, delta: nil)
+    passed = Nashira::Report.build(tests: tests, coverage: coverage, benchmarks: benchmarks, history: points(*1..25), repository: "app", branch: "main", commit: "abc")
+    expect(contents(Nashira::View.call(passed)).flatten).to eq(["[PASS] app", "PASS", :success, "main · abc", "Tests", "9 (0 failed)", "Coverage", "81.00%",
+      "b0", "0 ms", "b1", "1 ms", "b2", "2 ms", "Coverage trend", *6..25, "Slowest tests", "0.900s", "slow"])
+
+    failures = Array.new(9) { |index| "f#{index}" }
+    failed = Nashira::Report.build(tests: tests.with(failed: 9, slowest: [], failures: failures), history: points(80, 81))
+    expect(contents(Nashira::View.call(failed)).flatten).to eq(["[FAIL] CI report", "FAIL", :danger, "", "Tests", "9 (9 failed)", "Failed tests", *failures.first(8)])
+    [[], points(80), points(nil, nil)].each do |history|
+      expect(contents(Nashira::View.call(Nashira::Report.build(history: history))).flatten).to eq(["[PASS] CI report", "PASS", :success, ""])
+    end
+  end
+
+  it "draws the card in the colors of the theme" do
+    report = ->(title) { Nashira::Report.build(repository: title) }
+    dark, light = %i[dark light].map { |name| Nashira::Renderer.new(theme: Nashira.theme(name), width: 400, height: 200) }
+    images = [dark.render(report.call("a")), dark.render(report.call("b")), light.render(report.call("a"))]
+
+    expect(images.uniq.length).to eq(3)
+    expect(dark.render(report.call("a"))).to eq(images.first)
+    expect(images.map { |image| image.byteslice(16, 8).unpack("N2") }.uniq).to eq([[400, 200]])
+  end
+
+  it "keeps long names inside the card" do
+    tests = Nashira::Tests.new(total: 1, failed: 0, skipped: 0, duration: 1.0, slowest: [["long name " * 40, 0.9]], failures: [])
+    _, _, pixels = Zaniah::PNG.decode(Nashira::Renderer.new(width: 600, height: 400).render(Nashira::Report.build(tests: tests)))
+    margin = Array.new(400) { |row| pixels.byteslice((row * 600 + 560) * 4, 160) }
+    expect(margin.uniq.length).to eq(1)
+  end
+
+  it "takes a theme by object, name, or file" do
+    expect(Nashira.theme(Zaniah::Theme.light)).to eq(Zaniah::Theme.light)
+    Dir.mktmpdir do |dir|
+      path = file(dir, "theme.json", "{}")
+      allow(Nashira).to receive(:require).with("auva").and_raise(LoadError)
+      expect { Nashira.theme(path) }.to raise_error(Nashira::Error, /theme files need the auva gem/)
+      expect { Nashira.theme("nord") }.to raise_error(Nashira::Error, "unknown theme: nord")
+
+      allow(Nashira).to receive(:require).with("auva").and_return(true)
+      stub_const("Auva", double(load: :loaded, builtin: :builtin))
+      expect([Nashira.theme(path), Nashira.theme("nord")]).to eq(%i[loaded builtin])
+      allow(Auva).to receive(:builtin).and_raise(ArgumentError, "no nord")
+      expect { Nashira.theme("nord") }.to raise_error(Nashira::Error, "invalid theme nord: no nord")
+    end
+  end
+
+  it "reads the options of a build" do
+    Dir.mktmpdir do |dir|
+      out = File.join(dir, "images", "card.png")
+      summary = File.join(dir, "texts", "summary.md")
+      coverage = file(dir, "c.json", '{"percent":80}')
+      run = lambda do |*arguments|
+        err = StringIO.new
+        [Nashira::CLI.run([*arguments, "--now", "t", "--out", out, "--summary", summary], out: StringIO.new, err: err), err.string]
+      end
+
+      expect(run.call("--coverage", coverage, "--base-coverage", "79.5", "--title", "My app")).to eq([0, ""])
+      expect(File.read(summary, encoding: "UTF-8")).to include("| Report | `My app` |", "80.00% (+0.50%)")
+      dark = File.binread(out)
+      expect(dark).to start_with("\x89PNG".b)
+      expect(run.call("build", "--coverage", coverage, "--title", "My app", "--theme", "light")).to eq([0, ""])
+      expect(File.binread(out)).not_to eq(dark)
+
+      expect(run.call("--fail-on", "coverage-drop", "--base-coverage", "90")).to match([1, /nashira: coverage is missing/])
+      expect(run.call("--junit", File.join(dir, "no.xml"), "--coverage", File.join(dir, "no.json"), "--bench", File.join(dir, "no.b")).last.lines).to match([/no\.xml/, /no\.json/, /no\.b/])
+    end
+    expect { expect { Nashira::CLI.run(["--help"]) }.to raise_error(SystemExit) }.to output(/\AUsage: nashira build \[options\]/).to_stdout
   end
 end
