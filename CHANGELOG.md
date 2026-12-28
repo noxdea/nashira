@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-28
 
 - Read benchmarks from the JSON of benchmark-ips, Google Benchmark, pytest-benchmark, and hyperfine.
 - Record benchmarks in the history file, and show the change since the last build.
