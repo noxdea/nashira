@@ -251,6 +251,9 @@ RSpec.describe Nashira do
 
       named = bomb.sub('name="a"', 'name="&e4;"')
       expect(Nashira::JUnit.parse([file(dir, "name.xml", named)])).to have_attributes(complete: false, warnings: [/expansion/])
+
+      short = %(<!DOCTYPE t [<!ENTITY e "#{"x" * 300}">]><t><testcase name="a"><failure>#{"&e;" * 9}</failure></testcase></t>)
+      expect(Nashira::JUnit.parse([file(dir, "short.xml", short)])).to have_attributes(complete: true, warnings: [])
     end
   end
 
@@ -371,7 +374,8 @@ RSpec.describe Nashira do
     empty = Nashira::Report.build(benchmarks: nil, history: nil)
     expect(empty).to have_attributes(benchmarks: [], history: [])
     expect(Nashira::Summary.markdown(empty)).to eq("## Nashira: PASS\n\n| Metric | Value |\n| --- | --- |\n")
-    expect(Nashira::Summary.markdown(Nashira::Report.build(history: points(80)))).not_to include("trend")
+    [[80], [nil, nil]].each { |values| expect(Nashira::Summary.markdown(Nashira::Report.build(history: points(*values)))).not_to include("trend") }
+    expect(Nashira::Summary.markdown(Nashira::Report.build(history: points(80, 81)))).to include("| Coverage trend | 80.00 → 81.00 |")
     expect(Nashira::Summary.markdown(Nashira::Report.build(history: points(*1..25)))).to include("| Coverage trend | #{(6..25).map { |value| "#{value}.00" }.join(" → ")} |")
   end
 
@@ -392,6 +396,7 @@ RSpec.describe Nashira do
     failures = Array.new(9) { |index| "f#{index}" }
     failed = Nashira::Report.build(tests: tests.with(failed: 9, slowest: [], failures: failures), history: points(80, 81))
     expect(contents(Nashira::View.call(failed)).flatten).to eq(["[FAIL] CI report", "FAIL", :danger, "", "Tests", "9 (9 failed)", "Failed tests", *failures.first(8)])
+    expect(contents(Nashira::View.call(Nashira::Report.build(history: points(80, 81)))).flatten).to include("Coverage trend", 80, 81)
     [[], points(80), points(nil, nil)].each do |history|
       expect(contents(Nashira::View.call(Nashira::Report.build(history: history))).flatten).to eq(["[PASS] CI report", "PASS", :success, ""])
     end
@@ -405,6 +410,17 @@ RSpec.describe Nashira do
     expect(images.uniq.length).to eq(3)
     expect(dark.render(report.call("a"))).to eq(images.first)
     expect(images.map { |image| image.byteslice(16, 8).unpack("N2") }.uniq).to eq([[400, 200]])
+    colors = images.values_at(0, 2).map { |image| Zaniah::PNG.decode(image).last.unpack("N*").uniq }
+    surfaces = %i[dark light].map do |name|
+      Nashira.theme(name).colors.surface.then { |color| [color.r, color.g, color.b, color.a].map { |part| (part * 255).round }.pack("C4").unpack1("N") }
+    end
+    expect(surfaces.map { |surface| colors.map { |pixels| pixels.include?(surface) } }).to eq([[true, false], [false, true]])
+  end
+
+  it "draws the same letters whatever fonts are installed" do
+    image = Nashira::Renderer.new(width: 400, height: 200).render(Nashira::Report.build(repository: "app"))
+    allow(Zaniah::TextSystem::FontDB).to receive(:new).and_wrap_original { |original, **| original.call(paths: []) }
+    expect(Nashira::Renderer.new(width: 400, height: 200).render(Nashira::Report.build(repository: "app"))).to eq(image)
   end
 
   it "keeps long names inside the card" do

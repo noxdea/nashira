@@ -326,7 +326,7 @@ module Nashira
       report.benchmarks.each { |bench| lines << "| #{code(bench.name, table: true)} | #{code(Nashira.measure(bench), table: true)} |" }
       if report.status != :fail && report.history.length > 1
         trend = report.history.last(20).filter_map(&:coverage).map { |value| format("%.2f", value) }.join(" → ")
-        lines << "| Coverage trend | #{trend} |"
+        lines << "| Coverage trend | #{trend} |" unless trend.empty?
       end
       if report.tests&.slowest&.any?
         lines.concat(["", "### Slowest tests", *report.tests.slowest.map { |name, seconds| "- #{code(name)} (#{format("%.3f", seconds)}s)" }])

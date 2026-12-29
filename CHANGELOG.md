@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Leave the coverage trend out of the summary when no build in the history has coverage.
+
 ## 0.1.2 - 2026-12-28
 
 - Read benchmarks from the JSON of benchmark-ips, Google Benchmark, pytest-benchmark, and hyperfine.
